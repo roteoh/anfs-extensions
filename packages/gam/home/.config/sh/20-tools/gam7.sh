@@ -1,4 +1,4 @@
-# gam7.zsh - GAM7 Google Workspace CLI
+# gam7.sh - GAM7 Google Workspace CLI (stack/gam), in either shell
 
 # Config directory (gam.cfg, cache, and local fallback credentials)
 export GAMCFGDIR="$HOME/.config/gam7"
@@ -20,7 +20,7 @@ gam() {
     && [[ -n "$GAM7_OP_CLIENT_SECRETS" ]]; then
 
     local tmpdir=$(mktemp -d)
-    trap "rm -rf ${(q)tmpdir}" INT TERM
+    trap "rm -rf $(printf %q "$tmpdir")" INT TERM
 
     if op read "$GAM7_OP_OAUTH2" > "$tmpdir/oauth2.txt" 2>/dev/null \
       && op read "$GAM7_OP_OAUTH2SERVICE" > "$tmpdir/oauth2service.json" 2>/dev/null \
