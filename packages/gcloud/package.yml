@@ -1,0 +1,12 @@
+version: 0.1.0
+author: rjayroach
+title: Google Cloud CLI
+description: "gcloud, the Google Cloud CLI: the login OpenTofu's google provider uses"
+categories: [utils]
+# its tool is installed by mise (its .config/mise toml): the package that brings mise
+depends: [mise]
+meta:
+  # its layer (anfs-k61py; ppm validate checks it against what it depends on): a general tool,
+  # nothing of a person's in it
+  layer: common
+  no_skill: "gcloud is Google's: its own --help and docs; the package adds only the install"

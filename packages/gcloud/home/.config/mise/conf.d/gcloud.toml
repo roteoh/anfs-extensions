@@ -1,0 +1,4 @@
+# gcloud from mise (roteoh/gcloud): pinned, as Google releases it weekly; the
+# Homebrew cask updates itself and cannot be pinned. mise's gcloud is jdx/vfox-gcloud.
+[tools]
+gcloud = "596.0.2"
