@@ -13,5 +13,8 @@ organisation needs here reaches roteoh as a report or a request, never as commit
   references, a machine's values its own `*.local.env`.
 - **Tests**: a package's own, `bats packages/<name>/tests </dev/null`, in a temp HOME; a tool's
   `anfs tool validate <package>`.
+- **Blueprints** (pim's, `blueprints/<name>/`; the pim-blueprints skill): `bats tests/blueprints.bats
+  </dev/null` runs `pim validate` on each and `tofu init`, `validate` and `test` on each
+  implementation, with pim's pinned OpenTofu.
 - **History**: split from anfs-io/stack with its history (git filter-repo, 2026-12-30, talc
   anfs-xd0jk); earlier commits name anfs's items (`Dsm-Item: anfs-...`).

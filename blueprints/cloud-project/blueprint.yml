@@ -1,0 +1,38 @@
+# The contract every implementation of cloud-project keeps (pim validate): a cloud provider's
+# project (Google Cloud's first), the APIs it turns on, its labels. Made for API clients such as
+# a Google Workspace's (roteoh's summit, rote-u16z: layer 1): another organisation deploys it with
+# its own organisation id and API list.
+#
+# The target names the organisation and how to reach it: `provider: google`, `inputs: {org_id:
+# <the Cloud organisation's id>}` (gcloud organizations list), no `credentials:` while the
+# provider uses the person's Application Default Credentials (gcloud auth
+# application-default login).
+#
+# Left out on purpose: IAM (the creator is the project's owner; more is a small blueprint of its
+# own, wired by `<deployment>.project_id`); OAuth clients and the consent screen (Google has no
+# API to make a Desktop or Web client: the person's runbook); service accounts (none while there
+# is no domain-wide delegation).
+description: "A cloud project: the container API clients live in, with the APIs it turns on"
+categories: [cloud]
+inputs:
+  name:
+    description: "The project's display name"
+    required: true
+  id:
+    description: "The project's id: globally unique, set once (changing it replaces the project)"
+    required: true
+  apis:
+    description: "The APIs turned on, by service name (drive.googleapis.com, ...); none, the default"
+  labels:
+    description: "Labels on the project: {<key>: <value>}; none, the default"
+outputs:
+  project_id:
+    description: "The project's id"
+  project_number:
+    description: "The project's number (OAuth clients and some APIs name it)"
+  apis:
+    description: "The APIs turned on here, sorted"
+data:
+  google:
+    google_project.this:
+      description: "The project: the OAuth client, its consent screen and every person's consent hang on it"

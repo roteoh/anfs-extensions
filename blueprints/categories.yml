@@ -1,0 +1,4 @@
+# roteoh's own categories (pim-blueprints: only names no source below has; anfs's dns, network
+# and web are used where they fit). `pim validate` holds every blueprint to the list.
+categories:
+  cloud: "Cloud accounts and projects: the containers other resources and clients live in"
