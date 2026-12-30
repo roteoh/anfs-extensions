@@ -1,4 +1,4 @@
-# maxcole/anfs-extensions
+# roteoh/anfs-extensions
 
 roteoh's public anfs source (README.md): the packages roteoh publishes. It is roteoh's: worked on only
 by roteoh's spaces (roteoh's), its items in roteoh's document store, never another organisation's (a

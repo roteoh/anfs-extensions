@@ -1,7 +1,7 @@
 # anfs-extensions (roteoh)
 
 roteoh's public anfs source: the packages it publishes (gam, for Google Workspace), for anyone to install. It is
-`maxcole/anfs-extensions`, the standard name of an organisation's public package repository (talc,
+`roteoh/anfs-extensions`, the standard name of an organisation's public package repository (talc,
 anfs-xd0jk); roteoh's private `.anfs` holds the organisation itself (its spaces, its people), never
 what is published here. Its resources are `roteoh/<name>` (an address names the organisation, never
 the source), cloned at `~/.local/share/anfs/sources/roteoh/extensions`.
