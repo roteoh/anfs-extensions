@@ -1,0 +1,13 @@
+# gwscli-as's account map (roteoh/gwscli): which 1Password item holds each Google account's OAuth
+# client and refresh token. Copied here once by ppm, then yours. It holds no secret, only op://
+# references. `gwscli-as list` lists the accounts, `gwscli-as show NAME` what one reads; the
+# default account is the setting ANFS_GWSCLI_AS_ACCOUNT (`gwscli-as config set`). The package's
+# README, "Accounts", says how each is made.
+accounts: {}
+#  work:                      # a Workspace account: the organisation's Internal client
+#    item: op://<vault>/<item>          # its fields: client_id, client_secret, refresh_token
+#  personal-1:                # a personal Google account: its own Personal-mode client
+#    client_id: op://<vault>/<item>/client_id
+#    client_secret: op://<vault>/<item>/client_secret
+#    refresh_token: op://<vault>/<item>/refresh_token
+#    op_account: <1password account>    # only when op has more than one account signed in

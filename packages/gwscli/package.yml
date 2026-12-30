@@ -1,0 +1,17 @@
+version: 0.1.0
+author: rjayroach
+title: Google Workspace CLI
+description: "gwscli, Google's Workspace CLI, and gwscli-as: any account, a token per call"
+categories: [utils]
+# its tool is installed by mise (its .config/mise toml, the http backend: a pinned checksum per
+# platform): the package that brings mise. gwscli-as also calls op (anfs/1password, a higher
+# layer than this one, so not declared: it says so when op is missing) and curl.
+depends: [mise]
+platforms: [macos, linux]
+# gwscli-as's account map: copied once, then the person's (no secret in it, only op:// references)
+files: [.config/anfs/tools/gwscli-as/accounts.yml]
+meta:
+  # its layer (anfs-k61py; ppm validate checks it against what it depends on): a general tool,
+  # nothing of a person's in it
+  layer: common
+  no_skill: "gwscli is Google's (its own --help, README and `gwscli skills install`); gwscli-as's --help is enough"

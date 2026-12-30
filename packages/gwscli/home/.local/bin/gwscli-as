@@ -1,0 +1,239 @@
+#!/usr/bin/env bash
+# gwscli-as — run gwscli as one of your Google accounts, with an access token minted for the call
+#
+# Each account is a refresh token and its OAuth client (client id and secret) in 1Password. For
+# every call `run` reads the three (`op read`), trades them at Google's token endpoint for an
+# access token (about an hour) and execs gwscli with it in GWSCLI_OAUTH_TOKEN, which gwscli keeps
+# in memory only; `exec` does the same for any other command (gws, curl). Nothing is written to
+# disk or logged: the values live in this process's variables and pipes (no file, no here-string,
+# nothing in an argv), and only the access token reaches the command it runs. Workspace and
+# personal accounts work alike, each with its own client.
+#
+# Which 1Password item holds each account is the person's: the account map (no secret in it, only
+# op:// references), ~/.config/anfs/tools/gwscli-as/accounts.yml (ANFS_GWSCLI_AS_ACCOUNTS).
+set +x   # never traced: a trace would print the secrets
+set -euo pipefail
+ulimit -c 0 2>/dev/null || true   # no core file with a secret in it
+# lib/anfs: ANFS_LIB when set, else the installed anfs's: <prefix>/lib/anfs beside the anfs on PATH,
+# <prefix>/bin/anfs, its links followed until one has it (core AGENTS.md, "Where the library is")
+_anfs_lib=${ANFS_LIB:-}
+if [ -z "$_anfs_lib" ] && _anfs_lib=$(command -v anfs); then
+  while [ ! -f "${_anfs_lib%/*/*}/lib/anfs/paths.sh" ] && [ -L "$_anfs_lib" ]; do
+    _anfs_l=$(readlink "$_anfs_lib"); case $_anfs_l in /*) _anfs_lib=$_anfs_l ;; *) _anfs_lib=${_anfs_lib%/*}/$_anfs_l ;; esac
+  done
+  _anfs_lib=${_anfs_lib%/*/*}/lib/anfs
+fi
+# A job's copy of this tool runs instead when ANFS_JOB names one (lib/anfs/job.sh)
+[ -z "${ANFS_JOB:-}" ] || [ ! -f "$_anfs_lib/job.sh" ] || . "$_anfs_lib/job.sh"
+
+if [[ ! -f "$_anfs_lib/table.sh" ]]; then
+  echo "gwscli-as: ${_anfs_lib:-the anfs library} is missing or out of date: install or upgrade anfs, or set ANFS_LIB" >&2
+  exit 69
+fi
+# The bash floor, first: re-execs under bash 5 when this is macOS's 3.2 (lib/anfs/bash.sh)
+# shellcheck source=/dev/null
+source "$_anfs_lib/bash.sh"
+# shellcheck source=/dev/null
+source "$_anfs_lib/paths.sh"
+# Messages and the log, the command line, lists, one account's detail, the config group
+for _lib in log.sh cli.sh table.sh detail.sh config.sh; do
+  # shellcheck source=/dev/null
+  source "$_ANFS_LIB_DIR/$_lib"
+done
+unset _lib
+
+# gwscli-as's directories (ANFS_GWSCLI_AS_CONFIG_HOME, ...) and its settings
+# (~/.config/anfs/tools/gwscli-as/gwscli-as.env, then gwscli-as.local.env, the environment over both)
+anfs_tool_paths gwscli-as
+# Google's token endpoint: a constant, not a setting
+_GWSCLI_AS_TOKEN_URL=https://oauth2.googleapis.com/token
+
+CLI_TOOL=gwscli-as
+CLI_DESCRIPTION="Run gwscli as one of your Google accounts, a token minted per call"
+CLI_COMMON="run list show"
+
+cli_cmd run "Run gwscli as an account, with an access token minted for this call
+
+The account's client id, client secret and refresh token are read from 1Password
+(op read), traded at Google's token endpoint for an access token (about an
+hour), and gwscli runs with it in GWSCLI_OAUTH_TOKEN, telemetry off. Nothing is
+written to disk. What follows the options is gwscli's: put -- before it when it
+has an option of gwscli's own (-h, --help). The account: --account, else
+ANFS_GWSCLI_AS_ACCOUNT. Exit: 69 a command missing, 75 Google unreachable, 77 a
+credential refused (1Password or Google), 78 the account map is wrong; else
+gwscli's own." \
+  --opt "-a --account ACCOUNT: The account, its name in the account map (default: ANFS_GWSCLI_AS_ACCOUNT)" \
+  --arg "[args...]" --passthrough \
+  --example "gwscli-as run --account work drive list_recent_files" \
+  --example "gwscli-as run -a personal-1 -- gmail search_threads --help"
+cli_cmd exec "Run another command as an account, the token in its environment
+
+As run, but runs the command with the access token in GWSCLI_OAUTH_TOKEN and
+GOOGLE_WORKSPACE_CLI_TOKEN (gws reads the second). curl takes it as a header from
+a pipe, never in its argv (the README, \"Other commands\")." \
+  --opt "-a --account ACCOUNT: The account, its name in the account map (default: ANFS_GWSCLI_AS_ACCOUNT)" \
+  --arg "command..." --passthrough \
+  --example "gwscli-as exec -a work -- gws drive files list"
+cli_cmd list "The accounts in the account map
+
+DEFAULT marks ANFS_GWSCLI_AS_ACCOUNT's. ITEM is the account's 1Password item, or
+fields when each value has a reference of its own. --json has each one's
+references. Reads no secret." \
+  --example "gwscli-as list" \
+  --table "ACCOUNT:account DEFAULT:default ITEM:item :op_account :client_id :client_secret :refresh_token"
+cli_cmd show "One account: the 1Password references run reads, none of their values" \
+  --arg "account" \
+  --example "gwscli-as show work" \
+  --detail "account default item op_account client_id client_secret refresh_token"
+anfs_config_declare
+cli_standard
+
+# --- the account map ------------------------------------------------------------------------
+
+_map() { printf '%s\n' "${ANFS_GWSCLI_AS_ACCOUNTS:-$ANFS_GWSCLI_AS_CONFIG_HOME/accounts.yml}"; }
+
+_map_ok() {
+  [[ -f "$(_map)" ]] \
+    || anfs_fail 78 "no account map at $(anfs_display "$(_map)"): write one (the package's README, \"Accounts\")"
+}
+
+# One value of the map, '' when absent; the account's name reaches yq by the environment, never
+# inside the expression
+_conf() {
+  ACCT=${2:-} yq -r "$1 // \"\"" "$(_map)" 2>/dev/null \
+    || anfs_fail 78 "$(anfs_display "$(_map)"): not valid YAML"
+}
+
+_names() {
+  local n
+  while IFS= read -r n; do [[ -z "$n" ]] || printf '%s\n' "$n"; done < <(_conf '.accounts // {} | keys | .[]')
+}
+
+_ref_ok() { [[ "$1" == op://?*/?*/?* && "$1" != *$'\n'* ]]; }   # op://<vault>/<item>/<field>
+
+# An account's references, into _ITEM, _OP_ACCOUNT and _REFS (client_id, client_secret,
+# refresh_token); a wrong name or map is an error
+_account() {
+  local name="$1" field ref
+  [[ "$name" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || anfs_fail 64 "not an account name: '$name'"
+  [[ "$(_conf '.accounts | has(strenv(ACCT))' "$name")" == true ]] \
+    || anfs_fail_next 78 "gwscli-as list" "no account '$name' in $(anfs_display "$(_map)")"
+  _ITEM=$(_conf '.accounts[strenv(ACCT)].item' "$name")
+  _OP_ACCOUNT=$(_conf '.accounts[strenv(ACCT)].op_account' "$name")
+  _REFS=()
+  for field in client_id client_secret refresh_token; do
+    ref=$(_conf ".accounts[strenv(ACCT)].$field" "$name")
+    [[ -n "$ref" || -z "$_ITEM" ]] || ref=${_ITEM%/}/$field
+    [[ -n "$ref" ]] || anfs_fail 78 "account '$name': no $field, and no item:"
+    _ref_ok "$ref" || anfs_fail 78 "account '$name': $field is no op://<vault>/<item>/<field> reference: $ref"
+    _REFS+=("$ref")
+  done
+}
+
+_rows() {
+  local name mark
+  _map_ok
+  while IFS= read -r name; do
+    _account "$name"
+    mark=""
+    [[ "$name" != "${ANFS_GWSCLI_AS_ACCOUNT:-}" ]] || mark=yes
+    anfs_row "$name" "$mark" "${_ITEM:-fields}" "$_OP_ACCOUNT" "${_REFS[@]}"
+  done < <(_names)
+}
+
+cmd_list() { _rows | anfs_table; }
+
+cmd_show() {
+  local mark=""
+  _map_ok
+  _account "$1"
+  [[ "$1" != "${ANFS_GWSCLI_AS_ACCOUNT:-}" ]] || mark=yes
+  anfs_field account "$1"
+  anfs_field default "$mark"
+  anfs_field item "${_ITEM:-fields}"
+  anfs_field op_account "$_OP_ACCOUNT"
+  anfs_field client_id "${_REFS[0]}"
+  anfs_field client_secret "${_REFS[1]}"
+  anfs_field refresh_token "${_REFS[2]}"
+  anfs_detail
+}
+
+# --- the token ------------------------------------------------------------------------------
+
+_need() { command -v "$1" >/dev/null 2>&1 || anfs_fail 69 "$1 is not on PATH: $2"; }
+
+# curl's config, on its stdin: the endpoint and the form, each value quoted for curl (\ and ")
+# shellcheck disable=SC1003  # one backslash
+_BS='\' _DQ='"'
+_cq() { local v=${1//"$_BS"/"$_BS$_BS"}; v=${v//"$_DQ"/"$_BS$_DQ"}; printf '%s%s%s' "$_DQ" "$v" "$_DQ"; }
+_form() {
+  printf 'url = "%s"\n' "$_GWSCLI_AS_TOKEN_URL"
+  printf 'data-urlencode = %s\n' "$(_cq grant_type=refresh_token)" "$(_cq "client_id=$1")" \
+    "$(_cq "client_secret=$2")" "$(_cq "refresh_token=$3")"
+}
+
+_json() { printf '%s' "$1" | yq -p json -r "$2 // \"\"" 2>/dev/null || true; }
+
+# The account's access token into _TOKEN. The client and the refresh token are only ever this
+# function's locals and the pipe to curl
+_mint() {
+  local name="$1" client_id client_secret refresh_token response error description
+  local -a op_args=(read --no-newline)
+  [[ -z "$_OP_ACCOUNT" ]] || op_args+=(--account "$_OP_ACCOUNT")
+  client_id=$(op "${op_args[@]}" "${_REFS[0]}") \
+    || anfs_fail_next 77 "gwscli-as show $name" "1Password gave no client_id for account '$name' (signed in? op whoami)"
+  client_secret=$(op "${op_args[@]}" "${_REFS[1]}") \
+    || anfs_fail_next 77 "gwscli-as show $name" "1Password gave no client_secret for account '$name'"
+  refresh_token=$(op "${op_args[@]}" "${_REFS[2]}") \
+    || anfs_fail_next 77 "gwscli-as show $name" "1Password gave no refresh_token for account '$name'"
+  [[ -n "$client_id" && -n "$client_secret" && -n "$refresh_token" ]] \
+    || anfs_fail 77 "account '$name': a value in 1Password is empty"
+
+  response=$(_form "$client_id" "$client_secret" "$refresh_token" \
+    | curl --silent --show-error --proto '=https' --max-time 30 --config -) \
+    || anfs_fail 75 "could not reach $_GWSCLI_AS_TOKEN_URL"
+  client_id="" client_secret="" refresh_token=""
+
+  _TOKEN=$(_json "$response" .access_token)
+  [[ -z "$_TOKEN" ]] || return 0
+  error=$(_json "$response" .error)
+  description=$(_json "$response" .error_description)
+  response=""
+  case "$error" in
+    invalid_grant)
+      anfs_fail 77 "account '$name': Google refused the refresh token ($description): sign in again (the package's README, \"Accounts\")" ;;
+    "") anfs_fail 75 "account '$name': Google's token endpoint gave no token and no error" ;;
+    *) anfs_fail 77 "account '$name': Google refused it ($error: $description)" ;;
+  esac
+}
+
+# The account, its token minted, then the command in this process's place
+_as() {
+  local mode="$1" name="${CLI_OPT[account]:-${ANFS_GWSCLI_AS_ACCOUNT:-}}"
+  shift
+  [[ "${1:-}" != -- ]] || shift
+  [[ -n "$name" ]] || anfs_fail_next 64 "gwscli-as list" "which account? --account ACCOUNT, or ANFS_GWSCLI_AS_ACCOUNT"
+  _need yq "anfs's base has it (ppm)"
+  _map_ok
+  _account "$name"
+  _need op "1Password's CLI (anfs/1password)"
+  _need curl "install curl"
+  if [[ "$mode" == run ]]; then
+    _need gwscli "ppm install roteoh/gwscli"
+    set -- gwscli "$@"
+  fi
+  [[ $# -gt 0 ]] || anfs_fail 64 "exec: which command?"
+  _mint "$name"
+  export GWSCLI_OAUTH_TOKEN="$_TOKEN" GWSCLI_TELEMETRY_ENABLED=0
+  [[ "$mode" == run ]] || export GOOGLE_WORKSPACE_CLI_TOKEN="$_TOKEN"
+  _TOKEN=""
+  exec "$@"
+}
+
+cmd_run() { _as run "$@"; }
+cmd_exec() { _as exec "$@"; }
+
+# Completion: the accounts' names
+complete_account() { [[ ! -f "$(_map)" ]] || _names 2>/dev/null || true; }
+
+cli_dispatch "$@"

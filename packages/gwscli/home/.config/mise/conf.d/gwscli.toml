@@ -1,0 +1,20 @@
+# gwscli from mise (roteoh/gwscli): Google's Workspace CLI, a single binary from dl.google.com.
+# Google serves one unversioned URL per platform (the latest build), publishes no checksums and
+# has no GitHub releases, so the version here is a label and the pin is the checksum and size:
+# when Google replaces the binary, the install fails until the pin is bumped (README, "Upgrading").
+# Hashes taken 2026-12-31 of the build served since 2026-12-17 (`gwscli version`:
+# 1.0.24.1047115588; the macOS binary is signed by Google, team EQHXZ8M8AV).
+[tools."http:gwscli"]
+version = "1.0.24.1047115588"
+bin = "gwscli"
+format = "raw"
+
+[tools."http:gwscli".platforms]
+macos-arm64 = { url = "https://dl.google.com/workspace-cli/macos_silicon/gwscli", checksum = "sha256:a293341ce2a6e4bde7dde03ab9f7f94e4a1981b7578e90123864ea9e22ce7117", size = "11622048" }
+linux-x64 = { url = "https://dl.google.com/workspace-cli/linux/gwscli", checksum = "sha256:0df5230489498a73983fde3f1671068e801bee21ef93fc64dc6e186c902f0150", size = "12050583" }
+linux-arm64 = { url = "https://dl.google.com/workspace-cli/linux_arm64/gwscli", checksum = "sha256:ef4d2565c8be64e18ac7d05601d96ace12075df281acf6a55e55b48e5489fbce", size = "11337879" }
+
+[env]
+# Telemetry is on by default; this turns it off for every gwscli mise runs (shims, `mise exec`,
+# an activated shell). gwscli-as sets it too.
+GWSCLI_TELEMETRY_ENABLED = "0"
