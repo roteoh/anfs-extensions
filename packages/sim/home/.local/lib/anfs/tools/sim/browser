@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+# sim's stand-in for a browser, in a sign-in's environment only: `sim login` runs the CLI with
+# BROWSER, open, xdg-open (and the other names a CLI tries) linked here, so the address it would
+# open comes to sim, which checks it and opens it in your browser or prints it.
+#
+# It writes the address into the run's private directory (_SIM_RUN, made by sim for that one
+# sign-in, yours, 0700) and nothing else: an address that is not http(s), a call outside a sign-in
+# (no _SIM_RUN, or a directory not yours) is refused, exit 1, and nothing is opened.
+set -u
+dir="${_SIM_RUN:-}"
+if [[ -z "$dir" || ! -d "$dir" || ! -O "$dir" || ! -f "$dir/urls" ]]; then
+  echo "sim: no sign-in is running here: this stands in for a browser during \`sim login\` only" >&2
+  exit 1
+fi
+url=""
+# the address is its last argument that is one (open -a <app> <url>, xdg-open <url>, BROWSER <url>)
+for a in "$@"; do
+  case "$a" in http://*|https://*) url="$a" ;; esac
+done
+if [[ -z "$url" || "$url" == *[[:space:]]* ]]; then
+  echo "sim: refused: not an http(s) address" >&2
+  exit 1
+fi
+printf '%s\n' "$url" >> "$dir/urls"

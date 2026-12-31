@@ -9,3 +9,15 @@ depends:
 meta:
   # its layer (anfs-k61py; ppm validate checks it against what it depends on)
   layer: person
+  # its sign-in, for `sim login gam` (roteoh/sim: one flow for every CLI that signs in by URL):
+  # gam oauth create asks its scopes first, then opens its page (Python's webbrowser: BROWSER) and
+  # takes the address the browser ends on, pasted at its own prompt, or its own loopback: paste,
+  # so GAM does the asking. The check's output (the client and scopes) is never shown. To be
+  # confirmed at the first real sign-in
+  signin:
+    gam:
+      title: GAM7, Google Workspace administration
+      run: [gam, oauth, create]
+      flow: paste
+      hosts: [accounts.google.com]
+      check: [gam, oauth, info]

@@ -17,7 +17,7 @@ Open a new shell (to load `GAMCFGDIR`), then authenticate:
 
 ```sh
 gam create project
-gam oauth create
+gam oauth create                       # or: sim login gam (roteoh/sim), the same here or over SSH
 gam user you@domain.com check serviceaccount
 ```
 

@@ -57,6 +57,8 @@ the account's `refresh_token`. One item per account, its fields named so, is the
    gwscli auth login --bundle=readonly                        # or the apps and commands you need
    ```
 
+   Or `sim login gwscli -- --bundle=readonly` (roteoh/sim), the same here or over SSH.
+
 3. **Into 1Password.** gwscli keeps what it was given in `token.json` and
    `client_credentials.json`, in `~/Library/Application Support/gwscli/` (macOS) or
    `~/.config/gwscli/` (Linux). Put `client_id` and `client_secret` (from `client_secret.json`'s

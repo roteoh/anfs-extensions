@@ -19,7 +19,9 @@ gcloud auth login                       # gcloud's own commands, as you
 gcloud auth application-default login   # the login OpenTofu's google provider uses
 ```
 
-Both open a browser. They keep a **refresh token on disk** in `~/.config/gcloud/`
+Both open a browser. With roteoh/sim installed, `sim login gcloud` and `sim login gcloud-adc`
+run them the standard way, here or over SSH (the address printed, the callback pasted back): this
+package declares both (package.yml's `meta.signin`). They keep a **refresh token on disk** in `~/.config/gcloud/`
 (`application_default_credentials.json` for the second), readable by anything running as you.
 That is gcloud's design, not a choice here; revoke with `gcloud auth revoke` and
 `gcloud auth application-default revoke`. A short-lived token minted per run would avoid it: a

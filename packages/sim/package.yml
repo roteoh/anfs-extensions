@@ -1,0 +1,19 @@
+version: 0.1.0
+author: rjayroach
+title: Sign-in manager
+description: "sim: one sign-in flow for every CLI that signs in by URL"
+categories: [utils]
+# sim reads what the installed packages declare (core's declared.sh: ppm list --meta signin), runs
+# a sign-in's command and delivers a pasted callback to it with curl; its declarations are read
+# with yq (anfs's base has both)
+platforms: [macos, linux]
+# its library: the browser stand-in a sign-in runs with (one directory link, core AGENTS.md "Linking")
+links: [.local/lib/anfs/tools/sim/]
+meta:
+  # its layer (anfs-k61py; ppm validate checks it against what it depends on): a general tool,
+  # nothing of a person's in it
+  layer: common
+  no_skill: "its --help and `sim help flows` are enough until it has a back channel"
+  # the sign-ins: what the installed packages declare (meta.signin), read, never kept
+  kinds:
+    - {name: signins, class: state, noun: signin}

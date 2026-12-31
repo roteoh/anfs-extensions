@@ -15,3 +15,14 @@ meta:
   # nothing of a person's in it
   layer: common
   no_skill: "gwscli is Google's (its own --help, README and `gwscli skills install`); gwscli-as's --help is enough"
+  # its sign-in, for `sim login gwscli -- --bundle=readonly` (roteoh/sim: one flow for every CLI
+  # that signs in by URL): the one-time consent of the README's Accounts, step 2. Loopback, its
+  # page opened through BROWSER, open or xdg-open (to be confirmed at the first real sign-in). No
+  # check: once its refresh token is in 1Password the local copy is deleted (step 4), so "signed
+  # in" here says nothing; gwscli-as is how it is used
+  signin:
+    gwscli:
+      title: Google Workspace CLI, the one-time consent
+      run: [gwscli, auth, login]
+      flow: loopback
+      hosts: [accounts.google.com]

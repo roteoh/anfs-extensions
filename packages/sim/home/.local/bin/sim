@@ -1,0 +1,683 @@
+#!/usr/bin/env bash
+# sim — the sign-in manager: one sign-in flow for every CLI that signs in by URL
+#
+# A CLI that signs in through a browser (gcloud auth login, gam oauth create, gwscli auth login)
+# is declared once, in its package's package.yml (meta.signin: the command, the kind of flow, the
+# hosts its sign-in page is on, how to tell it is signed in), and `sim login <name>` runs it and
+# takes the browser's part, the same way for every CLI:
+#
+#   local  a desktop here (macOS; Linux with DISPLAY or WAYLAND_DISPLAY), no SSH session: the
+#          sign-in page opens in the person's browser here, and a loopback callback reaches the
+#          command unaided
+#   print  no browser can be opened (an SSH session): the address is printed, the person opens
+#          it in any browser; for a loopback flow they paste back the address the browser ends
+#          on (it fails to load: nothing listens on their own localhost), sim checks it and
+#          delivers it to the port the command is waiting on, here
+#
+# How the URL reaches sim: the command runs with BROWSER, open and xdg-open in its environment
+# pointing at sim's stand-in (~/.local/lib/anfs/tools/sim/browser), which writes the URL into the
+# run's private directory; or, for a command that only prints it (url: output), from its output.
+# sim opens or prints a URL only when it is https (or http to a loopback address) and its host is
+# one of the declaration's hosts, and only from the login command the person ran. The pasted
+# address carries the sign-in's code: it is read hidden, checked (a loopback host, the port of the
+# URL's redirect_uri, the same state), and handed to curl on its stdin, never in an argv, a file or
+# the log. The run's directory holds the sign-in URL only (no secret) and goes when sim exits.
+#
+# The design, and the back channel to come (the URL sent to the person's own machine over the SSH
+# connection, the callback relayed back): roteoh's item inlet (rote-bgx8).
+set -euo pipefail
+# lib/anfs: ANFS_LIB when set, else the installed anfs's: <prefix>/lib/anfs beside the anfs on PATH,
+# <prefix>/bin/anfs, its links followed until one has it (core AGENTS.md, "Where the library is")
+_anfs_lib=${ANFS_LIB:-}
+if [ -z "$_anfs_lib" ] && _anfs_lib=$(command -v anfs); then
+  while [ ! -f "${_anfs_lib%/*/*}/lib/anfs/paths.sh" ] && [ -L "$_anfs_lib" ]; do
+    _anfs_l=$(readlink "$_anfs_lib"); case $_anfs_l in /*) _anfs_lib=$_anfs_l ;; *) _anfs_lib=${_anfs_lib%/*}/$_anfs_l ;; esac
+  done
+  _anfs_lib=${_anfs_lib%/*/*}/lib/anfs
+fi
+# A job's copy of this tool runs instead when ANFS_JOB names one (lib/anfs/job.sh)
+[ -z "${ANFS_JOB:-}" ] || [ ! -f "$_anfs_lib/job.sh" ] || . "$_anfs_lib/job.sh"
+
+if [[ ! -f "$_anfs_lib/table.sh" ]]; then
+  echo "sim: ${_anfs_lib:-the anfs library} is missing or out of date: install or upgrade anfs, or set ANFS_LIB" >&2
+  exit 69
+fi
+# The bash floor, first: re-execs under bash 5 when this is macOS's 3.2 (lib/anfs/bash.sh)
+# shellcheck source=/dev/null
+source "$_anfs_lib/bash.sh"
+# shellcheck source=/dev/null
+source "$_anfs_lib/paths.sh"
+# Messages and the log, the command line, lists, one sign-in's detail, the config group, and the
+# installed packages' declarations (declared.sh: ppm list --meta signin, cached)
+for _lib in log.sh cli.sh table.sh detail.sh config.sh declared.sh; do
+  # shellcheck source=/dev/null
+  source "$_ANFS_LIB_DIR/$_lib"
+done
+unset _lib
+
+# sim's directories (ANFS_SIM_CONFIG_HOME, ...) and its settings (~/.config/anfs/tools/sim/sim.env,
+# then sim.local.env, the environment over both)
+anfs_tool_paths sim
+# Its library (the browser stand-in): beside this script's bin/ (installed, or the package's
+# home/), else the installed one's
+_SIM_LIB="${BASH_SOURCE[0]%/bin/sim}/lib/anfs/tools/sim"
+[[ "$_SIM_LIB" != "${BASH_SOURCE[0]}/lib/anfs/tools/sim" && -f "$_SIM_LIB/browser" ]] || _SIM_LIB="$(anfs_lib_dir sim)"
+
+CLI_TOOL=sim
+CLI_NOUN=signin
+CLI_DESCRIPTION="One sign-in flow for every CLI that signs in by URL"
+CLI_COMMON="list show login validate"
+# the declarations' rules: sim validate (a state kind has none of the register's)
+CLI_VALIDATE_KINDS=signin
+CLI_VALIDATE_HELP[signin]="The sign-ins' declarations against their rules: those named, or every one
+
+Each installed package's meta.signin (or a package's directory, or its
+package.yml, given as a path): its name, run, flow, url, hosts, account or
+check, and headless. A name two packages declare is a fail. Static: nothing
+is run."
+CLI_VALIDATE_ARG[signin]="[signin...]"
+
+cli_cmd "signin list" "The sign-ins the installed packages declare, and whether each is done
+
+Each CLI that signs in by URL, as its package declares it (package.yml's
+meta.signin). STATUS: signed-in, signed-out, unknown (it declares no way to
+tell), missing (its command is not on PATH). FLOW: loopback, paste, device or
+bootstrap (sim help flows). --json has the account signed in (when the
+declaration says how to ask), the command, the hosts and the headless form.
+A check's output is never shown." \
+  --example "sim ls" --example "sim ls --status=signed-out" \
+  --table "TOOL:signin STATUS:status TYPE:flow PACKAGE:package TITLE:title :account :url :hosts[] :run :check :headless_flow :headless_run"
+cli_cmd "signin show" "One sign-in: its declaration and whether it is done" \
+  --arg "signin" \
+  --example "sim show gcloud" \
+  --detail "signin:Name status flow package title account url hosts[] run check headless_flow headless_run"
+cli_cmd "signin login" "Sign in: run its command, and take the browser's part
+
+Runs the sign-in's command (what follows -- is added to it) and opens the
+sign-in page it asks for in your browser here; with no browser here (an SSH
+session), prints the address for any browser, and for a loopback sign-in asks
+for the address the browser ends on and delivers it to the waiting command.
+Only https pages on the declaration's hosts are opened or printed.
+ANFS_SIM_PATH=local|print chooses the path. -n prints the plan and runs
+nothing. Exit: the command's; 1 when its check says it is not signed in;
+69 its command missing; 77 no terminal to paste into." \
+  --arg "signin" --opt "-n --dry-run: Print the plan: the path and the command; run nothing" \
+  --arg "[args...]" --passthrough --changes --host --grant terminal \
+  --example "sim login gcloud" --example "sim login gwscli -- --bundle=readonly" \
+  --example "ANFS_SIM_PATH=print sim login gcloud-adc -n"
+cli_topic flows "The kinds of sign-in, and what sim does for each"
+anfs_config_declare
+cli_standard
+
+topic_flows() {
+  cat <<'EOF'
+The kinds of sign-in (a declaration's flow), and what sim does for each
+
+  loopback   The command listens on localhost:<port>; the provider sends the
+             browser there with the code. Here: sim opens the page, the browser
+             reaches the port. No browser here: sim prints the page's address;
+             after you allow access the browser fails to load an address on
+             http://localhost:<port> (nothing listens on your own machine): you
+             paste that address back, sim checks it (localhost, the port of
+             the page's redirect_uri, the same state) and delivers it.
+  paste      The command prints the page's address and asks at the terminal
+             for a code or the address the browser ends on (gcloud with
+             --no-launch-browser, GAM). sim opens or prints the page; the
+             command asks.
+  device     The command shows an address and a short code and waits (gh, az,
+             AWS SSO). sim opens or prints the address; the command shows the
+             code.
+  bootstrap  gcloud --no-browser: the same CLI finishes it on a machine with a
+             browser. Needs the back channel to your machine: not built yet.
+
+A declaration (package.yml):
+
+  meta:
+    signin:
+      gcloud:
+        title: Google Cloud CLI, as you
+        run: [gcloud, auth, login]
+        flow: loopback
+        url: browser          # it opens the page itself (BROWSER, open,
+                              # xdg-open); output: it only prints it
+        hosts: [accounts.google.com]
+        account: [gcloud, auth, list, --filter=status:ACTIVE,
+                  "--format=value(account)"]   # who is signed in, or:
+        # check: [cmd, ...]   # exit 0 when signed in
+        headless:             # run instead when no browser can be opened
+          run: [gcloud, auth, login, --no-launch-browser]
+          flow: paste
+EOF
+}
+
+# --- the declarations ---------------------------------------------------------------------------
+
+# One sign-in's fields from its package's meta.signin, a line each: name, then title, flow, url,
+# hosts, run, account, check, headless flow, headless run, the value's type and the package's
+# name. A list as its words (spaces between), "" when absent, ! when it is no list of strings.
+# shellcheck disable=SC2016  # yq's $k and $v
+_SIM_FIELDS='to_entries | .[] | .key as $k | (.value | select(type == "!!map") // {}) as $v | [
+  $k,
+  ($v.title // "" | tostring),
+  ($v.flow // "" | tostring),
+  ($v.url // "browser" | tostring),
+  ($v.hosts | if type == "!!seq" and length > 0 and ([.[] | type] | all_c(. == "!!str")) then join(" ") elif type == "!!null" then "" else "!" end),
+  ($v.run | if type == "!!seq" and length > 0 and ([.[] | type] | all_c(. == "!!str")) then join(" ") elif type == "!!null" then "" else "!" end),
+  ($v.account | if type == "!!seq" and length > 0 and ([.[] | type] | all_c(. == "!!str")) then join(" ") elif type == "!!null" then "" else "!" end),
+  ($v.check | if type == "!!seq" and length > 0 and ([.[] | type] | all_c(. == "!!str")) then join(" ") elif type == "!!null" then "" else "!" end),
+  (($v.headless // {}) | select(type == "!!map") // {} | .flow // "" | tostring),
+  ($v.headless | if type == "!!null" then "" elif type != "!!map" then "!" else (.run | if type == "!!seq" and length > 0 and ([.[] | type] | all_c(. == "!!str")) then join(" ") else "!" end) end),
+  (.value | type)
+] | join(strenv(US))'
+
+# The sign-ins, into _S_NAMES (in ppm's order, a name once) and _S_<FIELD>[name]; a name declared
+# again by another package is in _S_DUP[name] (its packages). From the installed packages
+# (anfs_declared signin), or the package.yml files given (sim validate <path>)
+declare -gA _S_PKG=() _S_TITLE=() _S_FLOW=() _S_URL=() _S_HOSTS=() _S_RUN=() _S_ACCOUNT=() _S_CHECK=()
+declare -gA _S_HFLOW=() _S_HRUN=() _S_TYPE=() _S_JSON=() _S_DUP=()
+_S_NAMES=() _S_LOADED=""
+
+# Add one package's meta.signin (JSON) to the sign-ins
+_sim_add() {
+  local pkg="$1" value="$2" line name title flow url hosts run account check hflow hrun type json
+  [[ -n "$value" && "$value" != null ]] || return 0
+  if [[ "$(yq -p json -r 'type' <<< "$value" 2>/dev/null)" != '!!map' ]]; then
+    _S_DUP["!$pkg"]="its meta.signin is no map"
+    return 0
+  fi
+  while IFS="$ANFS_US" read -r name title flow url hosts run account check hflow hrun type; do
+    [[ -n "$name" ]] || continue
+    if [[ -n "${_S_PKG[$name]+x}" ]]; then
+      _S_DUP[$name]+="${_S_DUP[$name]:+ }$pkg"
+      continue
+    fi
+    json=$(NAME="$name" yq -p json -o json -I0 '.[strenv(NAME)]' <<< "$value")
+    _S_NAMES+=("$name")
+    _S_PKG[$name]="$pkg" _S_TITLE[$name]="$title" _S_FLOW[$name]="$flow" _S_URL[$name]="$url"
+    _S_HOSTS[$name]="$hosts" _S_RUN[$name]="$run" _S_ACCOUNT[$name]="$account" _S_CHECK[$name]="$check"
+    _S_HFLOW[$name]="$hflow" _S_HRUN[$name]="$hrun" _S_TYPE[$name]="$type" _S_JSON[$name]="$json"
+  done < <(US="$ANFS_US" yq -p json -r "$_SIM_FIELDS" <<< "$value" 2>/dev/null)
+}
+
+_sim_load() {
+  [[ -z "$_S_LOADED" ]] || return 0
+  _S_LOADED=1
+  local pkg dir value
+  while IFS=$'\t' read -r pkg dir value; do
+    [[ -n "$pkg" ]] && _sim_add "$pkg" "$value"
+  done < <(anfs_declared signin 2>/dev/null || true)
+}
+
+# A package.yml (or a package's directory) given to validate: its meta.signin
+_sim_load_file() {
+  local f="$1" pkg value
+  [[ ! -d "$f" ]] || f="$f/package.yml"
+  [[ -f "$f" ]] || return 1
+  pkg=$(cd -P "${f%/*}" && pwd -P); pkg="${pkg##*/}"
+  value=$(yq -o json -I0 '.meta.signin // null' "$f" 2>/dev/null) || value='!'
+  _S_LOADED=1
+  if [[ "$value" == '!' ]]; then _S_DUP["!$pkg"]="its package.yml does not parse"; return 0; fi
+  _sim_add "$pkg" "$value"
+}
+
+# One of a sign-in's lists as an argv, into REPLY_ARGV: <name> <path> (run, account, check,
+# headless.run)
+_sim_argv() {
+  local w
+  REPLY_ARGV=()
+  while IFS= read -r -d '' w; do REPLY_ARGV+=("$w"); done \
+    < <(yq -p json -0 -r ".$2 // [] | .[]" <<< "${_S_JSON[$1]}" 2>/dev/null)
+}
+
+# The hosts as a list, into REPLY_HOSTS
+_sim_hosts() {
+  local w
+  REPLY_HOSTS=()
+  while IFS= read -r -d '' w; do REPLY_HOSTS+=("$w"); done \
+    < <(yq -p json -0 -r '.hosts // [] | .[]' <<< "${_S_JSON[$1]}" 2>/dev/null)
+}
+
+_sim_known() {
+  _sim_load
+  [[ -n "${_S_PKG[$1]+x}" ]] || anfs_fail_next 69 "sim list" "no sign-in '$1' is declared (an installed package's meta.signin)"
+}
+
+# Whether <name> is signed in, into _ST (signed-in, signed-out, unknown, missing) and _ACCT (who,
+# when the declaration says how to ask). A check runs with no terminal and its output is dropped:
+# it may print a token. Never through anfs_run, whose log would keep it
+_sim_status() {
+  local name="$1" out=""
+  _ST=unknown _ACCT=""
+  _sim_argv "$name" run
+  if (( ${#REPLY_ARGV[@]} == 0 )) || ! command -v -- "${REPLY_ARGV[0]}" >/dev/null 2>&1; then
+    _ST=missing; return 0
+  fi
+  if [[ -n "${_S_ACCOUNT[$name]}" && "${_S_ACCOUNT[$name]}" != '!' ]]; then
+    _sim_argv "$name" account
+    out=$("${REPLY_ARGV[@]}" </dev/null 2>/dev/null) || out=""
+    out="${out%%$'\n'*}"
+    if [[ -n "${out//[[:space:]]/}" ]]; then _ST=signed-in _ACCT="$out"; else _ST=signed-out; fi
+  elif [[ -n "${_S_CHECK[$name]}" && "${_S_CHECK[$name]}" != '!' ]]; then
+    _sim_argv "$name" check
+    if "${REPLY_ARGV[@]}" </dev/null >/dev/null 2>&1; then _ST=signed-in; else _ST=signed-out; fi
+  fi
+}
+
+# --- list, show -------------------------------------------------------------------------------
+
+cmd_list() {
+  local name
+  _sim_load
+  for name in "${_S_NAMES[@]}"; do
+    if anfs_list_completing; then _ST="" _ACCT=""; else _sim_status "$name"; fi
+    anfs_row "$name" "$_ST" "${_S_FLOW[$name]}" "${_S_PKG[$name]}" "${_S_TITLE[$name]}" "$_ACCT" \
+      "${_S_URL[$name]}" "${_S_HOSTS[$name]}" "${_S_RUN[$name]}" "${_S_CHECK[$name]}" \
+      "${_S_HFLOW[$name]}" "${_S_HRUN[$name]}"
+  done | anfs_table
+}
+
+cmd_show() {
+  local name="$1"
+  _sim_known "$name"
+  _sim_status "$name"
+  _sim_hosts "$name"
+  anfs_field signin "$name"
+  anfs_field status "$_ST"
+  anfs_field flow "${_S_FLOW[$name]}"
+  anfs_field package "${_S_PKG[$name]}"
+  anfs_field title "${_S_TITLE[$name]}"
+  anfs_field account "$_ACCT"
+  anfs_field url "${_S_URL[$name]}"
+  anfs_items hosts "${REPLY_HOSTS[@]}"
+  anfs_field run "${_S_RUN[$name]}"
+  anfs_field check "${_S_CHECK[$name]}"
+  anfs_field headless_flow "${_S_HFLOW[$name]}"
+  anfs_field headless_run "${_S_HRUN[$name]}"
+  anfs_detail
+}
+
+# --- addresses ----------------------------------------------------------------------------------
+
+_SIM_URL_RE='^(https?)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\])(:([0-9]{1,5}))?([/?#][^[:space:]]*)?$'
+
+_sim_loopback_host() { [[ "${1,,}" == localhost || "$1" == 127.0.0.1 || "$1" == "[::1]" ]]; }
+
+# %XX and + decoded, into REPLY
+_sim_urldecode() {
+  local s="${1//+/ }"
+  s="${s//\\/%5C}"
+  printf -v REPLY '%b' "${s//%/\\x}"
+}
+
+# The value of query parameter <name> of <url>, decoded, into REPLY ('' when absent)
+_sim_qparam() {
+  local q="${2#*\?}" p
+  REPLY=""
+  [[ "$2" == *\?* ]] || return 0
+  q="${q%%#*}"
+  local IFS='&'
+  for p in $q; do
+    [[ "$p" == "$1="* ]] || continue
+    _sim_urldecode "${p#*=}"
+    return 0
+  done
+}
+
+# Whether sim may open or print <url> for sign-in <name>: 0, or 1 with the reason in _WHY
+_sim_url_ok() {
+  local name="$1" url="$2" scheme host h
+  _WHY=""
+  if [[ ! "$url" =~ $_SIM_URL_RE ]]; then _WHY="not an http(s) address"; return 1; fi
+  scheme="${BASH_REMATCH[1]}" host="${BASH_REMATCH[2],,}"
+  # the command's own page on this machine (one that sends the browser on to the provider)
+  ! _sim_loopback_host "$host" || return 0
+  [[ "$scheme" == https ]] || { _WHY="$host: not https"; return 1; }
+  _sim_hosts "$name"
+  for h in "${REPLY_HOSTS[@]}"; do
+    h="${h,,}"
+    [[ "$host" != "$h" ]] || return 0
+    [[ "$h" != '*.'* || "$host" != *".${h#\*.}" ]] || return 0
+  done
+  _WHY="$host is not one of the sign-in's hosts (${REPLY_HOSTS[*]:-none declared})"
+  return 1
+}
+
+# The loopback port <url>'s redirect_uri names, into REPLY ('' when it names none)
+_sim_redirect_port() {
+  _sim_qparam redirect_uri "$1"
+  local r="$REPLY"
+  REPLY=""
+  [[ "$r" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:([0-9]{1,5}))?(/|\?|$) ]] || return 0
+  REPLY="${BASH_REMATCH[3]:-80}"
+}
+
+# Whether the pasted <answer> may go to the waiting command: 0, or 1 with the reason in _WHY.
+# <port> and <state> are the sign-in page's ('' when it named none)
+_sim_paste_ok() {
+  local answer="$1" port="$2" state="$3" p
+  _WHY=""
+  if [[ ! "$answer" =~ ^http://(localhost|127\.0\.0\.1|\[::1\])(:([0-9]{1,5}))?(/[^[:space:]]*|\?[^[:space:]]*)?$ ]]; then
+    _WHY="that is no address on localhost (it starts with http://localhost${port:+:$port}/)"
+    return 1
+  fi
+  p="${BASH_REMATCH[3]:-80}"
+  [[ -z "$port" || "$p" == "$port" ]] || { _WHY="that is port $p; the sign-in waits on $port"; return 1; }
+  if [[ -n "$state" ]]; then
+    _sim_qparam state "$answer"
+    [[ "$REPLY" == "$state" ]] || { _WHY="that is another sign-in's address (its state differs)"; return 1; }
+  fi
+}
+
+# curl's config on its stdin: <url> quoted for curl (\ and ")
+# shellcheck disable=SC1003  # one backslash
+_SIM_BS='\' _SIM_DQ='"'
+_sim_cq() { local v=${1//"$_SIM_BS"/"$_SIM_BS$_SIM_BS"}; v=${v//"$_SIM_DQ"/"$_SIM_BS$_SIM_DQ"}; printf '%s%s%s' "$_SIM_DQ" "$v" "$_SIM_DQ"; }
+
+# The pasted address, to the waiting command on this machine: on curl's stdin (never its argv),
+# http only, no proxy, no redirect followed. 0 when it answered (2xx or 3xx)
+_sim_deliver() {
+  local code
+  code=$(printf 'url = %s\n' "$(_sim_cq "$1")" \
+    | curl --silent --noproxy '*' --proto '=http' --max-time 30 --output /dev/null \
+      --write-out '%{http_code}' --config - 2>/dev/null) || return 1
+  [[ "$code" == [23]?? ]]
+}
+
+# --- the path -----------------------------------------------------------------------------------
+
+# The desktop's opener, into REPLY: ANFS_SIM_OPENER, else open (macOS) or xdg-open; 1 when it is not
+# on PATH
+_sim_opener() {
+  local o="${ANFS_SIM_OPENER:-}"
+  if [[ -z "$o" ]]; then case "$OSTYPE" in darwin*) o=open ;; *) o=xdg-open ;; esac; fi
+  REPLY=$(command -v -- "$o" 2>/dev/null) || return 1
+}
+
+# The path, into REPLY: local or print (ANFS_SIM_PATH, else: local with a desktop here and no SSH)
+_sim_path() {
+  case "${ANFS_SIM_PATH:-auto}" in
+    local|print) REPLY="$ANFS_SIM_PATH"; return 0 ;;
+    auto) ;;
+    *) anfs_fail 78 "ANFS_SIM_PATH is auto, local or print, not '$ANFS_SIM_PATH'" ;;
+  esac
+  REPLY=print
+  [[ -z "${SSH_CONNECTION:-}${SSH_CLIENT:-}${SSH_TTY:-}" ]] || return 0
+  case "$OSTYPE" in
+    darwin*) ;;
+    *) [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]] || return 0 ;;
+  esac
+  local p=print
+  ! _sim_opener || p=local
+  REPLY="$p"
+}
+
+# --- login --------------------------------------------------------------------------------------
+
+_SIM_RUN="" _SIM_CHILD=""
+
+# Stop the command (and what it started) and remove the run's directory: on every exit
+_sim_cleanup() {
+  if [[ -n "$_SIM_CHILD" ]] && kill -0 "$_SIM_CHILD" 2>/dev/null; then
+    pkill -TERM -P "$_SIM_CHILD" 2>/dev/null || true
+    kill -TERM "$_SIM_CHILD" 2>/dev/null || true
+  fi
+  [[ -z "$_SIM_RUN" || ! -d "$_SIM_RUN" ]] || rm -rf -- "$_SIM_RUN"
+}
+
+# The addresses in the lines on stdin, one a line (url: output)
+_sim_scan() {
+  local line rest
+  while IFS= read -r line || [[ -n "$line" ]]; do
+    rest="$line"
+    while [[ "$rest" =~ (https?://[^[:space:]\"\'\<\>]+) ]]; do
+      printf '%s\n' "${BASH_REMATCH[1]}"
+      rest="${rest#*"${BASH_REMATCH[1]}"}"
+    done
+  done
+}
+
+# The command, in the background: the terminal its stdin (given explicitly, or bash would give an
+# asynchronous command /dev/null), the browser stand-in in its environment
+_sim_launch() {
+  local mode="$1"
+  shift
+  local -a envs=("_SIM_RUN=$_SIM_RUN" "BROWSER=$_SIM_RUN/bin/browser" "PATH=$_SIM_RUN/bin:$PATH")
+  if [[ "$mode" == output ]]; then
+    # its output a pipe: Python's then needs no flush to show the address
+    env "${envs[@]}" PYTHONUNBUFFERED=1 "$@" <&0 \
+      > >(tee >(_sim_scan >> "$_SIM_RUN/urls")) 2> >(tee >(_sim_scan >> "$_SIM_RUN/urls") >&2) &
+  else
+    env "${envs[@]}" "$@" <&0 &
+  fi
+  _SIM_CHILD=$!
+}
+
+# The address the browser ended on, pasted, delivered to the command's port: up to three tries;
+# Enter alone when the sign-in finished by itself
+_sim_paste_back() {
+  local url="$1" cmd="$2" port state tries=0 answer
+  _sim_redirect_port "$url"; port="$REPLY"
+  _sim_qparam state "$url"; state="$REPLY"
+  while (( tries < 3 )); do
+    tries=$((tries + 1))
+    anfs_prompt secret "Paste the address your browser ends on
+After you allow access, the browser fails to load a page on http://localhost${port:+:$port}: copy its address from the address bar. It holds the sign-in's code, so it is not shown. Enter alone if the sign-in finished by itself." ""
+    answer="${REPLY//[[:space:]]/}"
+    if [[ -z "$answer" ]]; then
+      kill -0 "$_SIM_CHILD" 2>/dev/null || return 0
+      anfs_warn "$cmd is still waiting for the address"
+      continue
+    fi
+    if ! _sim_paste_ok "$answer" "$port" "$state"; then
+      answer=""
+      anfs_warn "$_WHY"
+      continue
+    fi
+    if _sim_deliver "$answer"; then
+      answer=""
+      anfs_note "handed to $cmd on port ${port:-80}"
+      return 0
+    fi
+    answer=""
+    anfs_warn "$cmd did not take it on port ${port:-80} (has the sign-in ended?)"
+  done
+  anfs_fail 1 "no address $cmd took, after 3 tries: nothing signed in"
+}
+
+# One address the command asked for: refused, opened (local) or printed (print)
+_sim_take() {
+  local name="$1" path="$2" flow="$3" cmd="$4" url="$5"
+  if ! _sim_url_ok "$name" "$url"; then
+    anfs_warn "refused to open what $cmd asked for: $_WHY"
+    return 0
+  fi
+  if [[ "$path" == local ]]; then
+    _sim_opener || anfs_fail 69 "no opener for the browser here (ANFS_SIM_OPENER)"
+    anfs_note "opening the sign-in page in your browser"
+    anfs_run open -- "$REPLY" "$url" </dev/null || anfs_warn "the browser did not open: open it yourself: $url"
+    return 0
+  fi
+  anfs_note "open this address in a browser, on this machine or another, and sign in:"
+  anfs_info "$url"
+  [[ "$url" =~ $_SIM_URL_RE ]] && ! _sim_loopback_host "${BASH_REMATCH[2]}" || {
+    anfs_note "it is a page of $cmd's on this machine: from another, forward its port first (ssh -L)"
+    return 0
+  }
+  [[ "$flow" != loopback ]] || _sim_paste_back "$url" "$cmd"
+}
+
+cmd_login() {
+  local name="$1" path flow mode rc=0 detail cmd timeout start n=0 url
+  shift
+  [[ "${1:-}" != -- ]] || shift
+  _sim_known "$name"
+  [[ -n "${_S_RUN[$name]}" && "${_S_RUN[$name]}" != '!' ]] \
+    || anfs_fail_next 78 "sim validate $name" "$name: its declaration has no run (a list of words)"
+  _sim_path; path="$REPLY"
+  flow="${_S_FLOW[$name]}" mode="${_S_URL[$name]}"
+  local -a argv=()
+  if [[ "$path" == print && -n "${_S_HRUN[$name]}" && "${_S_HRUN[$name]}" != '!' ]]; then
+    _sim_argv "$name" headless.run
+    flow="${_S_HFLOW[$name]:-$flow}"
+  else
+    _sim_argv "$name" run
+  fi
+  argv=("${REPLY_ARGV[@]}" "$@")
+  case "$flow" in
+    loopback|paste|device) ;;
+    bootstrap) anfs_fail 69 "$name: a bootstrap sign-in needs the back channel to your machine, not built yet (sim help flows)" ;;
+    *) anfs_fail_next 78 "sim validate $name" "$name: its flow is loopback, paste, device or bootstrap, not '$flow'" ;;
+  esac
+  [[ "$mode" == browser || "$mode" == output ]] \
+    || anfs_fail_next 78 "sim validate $name" "$name: its url is browser or output, not '$mode'"
+  cmd=$(command -v -- "${argv[0]}" 2>/dev/null) \
+    || anfs_fail_next 69 "sim show $name" "$name: ${argv[0]} is not on PATH"
+  timeout="${ANFS_SIM_TIMEOUT:-600}"
+  [[ "$timeout" =~ ^[1-9][0-9]*$ ]] || anfs_fail 78 "ANFS_SIM_TIMEOUT is seconds, not '$timeout'"
+
+  case "$path" in
+    local) detail="$flow, in your browser here: ${argv[*]}" ;;
+    *) detail="$flow, the address printed for any browser: ${argv[*]}" ;;
+  esac
+  anfs_item_width "$name"
+  if anfs_dry_run; then
+    anfs_change "$name" run plan "$detail"
+    anfs_changes_plan "Would sign in to $name"
+  fi
+  # a paste needs a person to paste: here, before anything runs
+  [[ "$path" != print || "$flow" != loopback ]] || _cli_terminal \
+    || anfs_fail 77 "$name: no browser here, and no terminal to paste the address into: run it at a terminal"
+  ! anfs_json_on || anfs_fail 77 "$name: a sign-in is a person's, at a terminal: run it without --json"
+
+  # the run's private directory: the browser stand-in's links, and the addresses asked for
+  _SIM_RUN=$(mktemp -d "${TMPDIR:-/tmp}/sim.XXXXXXXX")
+  chmod 700 "$_SIM_RUN"
+  anfs_on_exit _sim_cleanup
+  mkdir "$_SIM_RUN/bin"
+  local b
+  for b in browser open xdg-open sensible-browser x-www-browser www-browser; do
+    ln -s "$_SIM_LIB/browser" "$_SIM_RUN/bin/$b"
+  done
+  : > "$_SIM_RUN/urls"
+
+  anfs_note "signing in to ${_S_TITLE[$name]:-$name} (${detail%%:*})"
+  argv[0]="$cmd"
+  _sim_launch "$mode" "${argv[@]}"
+
+  local -A seen=()
+  local -a got=()
+  start=$SECONDS
+  while :; do
+    if [[ -s "$_SIM_RUN/urls" ]]; then
+      mapfile -t got < "$_SIM_RUN/urls"
+      while (( n < ${#got[@]} )); do
+        url="${got[$n]}"
+        n=$((n + 1))
+        [[ -n "$url" && -z "${seen[$url]:-}" ]] || continue
+        seen[$url]=1
+        # an address printed in passing (a page of documentation) is no sign-in page: left alone
+        if [[ "$mode" == output ]] && ! _sim_url_ok "$name" "$url"; then continue; fi
+        _sim_take "$name" "$path" "$flow" "${argv[0]##*/}" "$url"
+      done
+    fi
+    kill -0 "$_SIM_CHILD" 2>/dev/null || break
+    if (( SECONDS - start >= timeout )); then
+      anfs_fail 1 "$name: not signed in after ${timeout}s (ANFS_SIM_TIMEOUT): stopped ${argv[0]##*/}"
+    fi
+    sleep 0.2
+  done
+  wait "$_SIM_CHILD" || rc=$?
+  _SIM_CHILD=""
+
+  _sim_status "$name"
+  if (( rc != 0 )); then
+    anfs_change "$name" run failed "${argv[0]##*/} exited $rc"
+  elif [[ "$_ST" == signed-out ]]; then
+    anfs_change "$name" run failed "${argv[0]##*/} ended, but its check says it is not signed in"
+    rc=1
+  else
+    anfs_change "$name" run done "signed in${_ACCT:+ as $_ACCT}"
+  fi
+  if (( rc == 0 )); then anfs_changes_end "Signed in to $name" || true
+  else anfs_changes_end "Not signed in to $name" "sim show $name" || true
+  fi
+  return "$rc"
+}
+
+# --- validate -----------------------------------------------------------------------------------
+
+_sim_list_rule() {
+  local name="$1" rule="$2" value="$3" required="$4"
+  if [[ "$value" == '!' ]]; then anfs_finding "$name" "$rule" fail "not a list of words ([cmd, arg, ...])" field="meta.signin.$name.$rule"
+  elif [[ -z "$value" ]]; then
+    [[ "$required" != yes ]] || anfs_finding "$name" "$rule" fail "missing: a list of words" field="meta.signin.$name.$rule"
+  else anfs_finding "$name" "$rule" ok "$value"
+  fi
+}
+
+cli_validate_signin() {
+  local a name h ok
+  local -a names=()
+  for a in "$@"; do
+    if [[ "$a" == */* || -d "$a" || -f "$a" ]] && [[ -e "$a" ]]; then
+      _sim_load_file "$a" || anfs_finding "$a" package.yml fail "no package.yml there"
+    else
+      names+=("$a")
+    fi
+  done
+  _sim_load
+  for name in "${!_S_DUP[@]}"; do
+    [[ "$name" == '!'* ]] && anfs_finding "${name#!}" meta.signin fail "${_S_DUP[$name]}"
+  done
+  (( ${#names[@]} )) || names=("${_S_NAMES[@]}")
+  if (( ${#names[@]} == 0 )); then anfs_finding signins declared skip "no installed package declares a sign-in"; return 0; fi
+  for name in "${names[@]}"; do
+    if [[ -z "${_S_PKG[$name]+x}" ]]; then anfs_finding "$name" declared fail "no package declares it"; continue; fi
+    if [[ "${_S_TYPE[$name]}" != '!!map' ]]; then anfs_finding "$name" declaration fail "not a map (run, flow, hosts...)"; continue; fi
+    if [[ "$name" =~ ^[a-z0-9][a-z0-9-]*$ ]]; then anfs_finding "$name" name ok "declared by ${_S_PKG[$name]}"
+    else anfs_finding "$name" name fail "a name is lowercase letters, digits and -"
+    fi
+    [[ -z "${_S_DUP[$name]:-}" ]] || anfs_finding "$name" name fail "declared again by ${_S_DUP[$name]}: a sign-in's name is the host's, once"
+    if [[ -n "${_S_TITLE[$name]}" ]]; then anfs_finding "$name" title ok "${_S_TITLE[$name]}"
+    else anfs_finding "$name" title warn "none: the list shows the name alone" field="meta.signin.$name.title"
+    fi
+    _sim_list_rule "$name" run "${_S_RUN[$name]}" yes
+    case "${_S_FLOW[$name]}" in
+      loopback|paste|device) anfs_finding "$name" flow ok "${_S_FLOW[$name]}" ;;
+      bootstrap) anfs_finding "$name" flow warn "bootstrap: needs the back channel, not built yet" ;;
+      *) anfs_finding "$name" flow fail "'${_S_FLOW[$name]}': loopback, paste, device or bootstrap" field="meta.signin.$name.flow" ;;
+    esac
+    case "${_S_URL[$name]}" in
+      browser|output) anfs_finding "$name" url ok "${_S_URL[$name]}" ;;
+      *) anfs_finding "$name" url fail "'${_S_URL[$name]}': browser or output" field="meta.signin.$name.url" ;;
+    esac
+    if [[ -z "${_S_HOSTS[$name]}" || "${_S_HOSTS[$name]}" == '!' ]]; then
+      anfs_finding "$name" hosts fail "missing: the hosts its sign-in page is on ([accounts.google.com])" field="meta.signin.$name.hosts"
+    else
+      ok=true
+      _sim_hosts "$name"
+      for h in "${REPLY_HOSTS[@]}"; do [[ "$h" =~ ^(\*\.)?[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?(\.[A-Za-z0-9]([A-Za-z0-9-]*[A-Za-z0-9])?)+$ ]] || ok=false; done
+      if $ok; then anfs_finding "$name" hosts ok "${_S_HOSTS[$name]}"
+      else anfs_finding "$name" hosts fail "'${_S_HOSTS[$name]}': host names only (no scheme, port or path)" field="meta.signin.$name.hosts"
+      fi
+    fi
+    _sim_list_rule "$name" account "${_S_ACCOUNT[$name]}" no
+    _sim_list_rule "$name" check "${_S_CHECK[$name]}" no
+    [[ -n "${_S_ACCOUNT[$name]}${_S_CHECK[$name]}" ]] \
+      || anfs_finding "$name" signed-in warn "no account or check: its status is unknown" field="meta.signin.$name"
+    if [[ -n "${_S_HRUN[$name]}" ]]; then
+      if [[ "${_S_HRUN[$name]}" == '!' ]]; then anfs_finding "$name" headless fail "a map: run (a list of words) and flow" field="meta.signin.$name.headless"
+      else
+        case "${_S_HFLOW[$name]:-${_S_FLOW[$name]}}" in
+          loopback|paste|device) anfs_finding "$name" headless ok "${_S_HFLOW[$name]:-${_S_FLOW[$name]}}: ${_S_HRUN[$name]}" ;;
+          *) anfs_finding "$name" headless fail "its flow '${_S_HFLOW[$name]}': loopback, paste or device" field="meta.signin.$name.headless.flow" ;;
+        esac
+      fi
+    fi
+  done
+}
+
+# Completion: the sign-ins' names
+complete_signin() { _sim_load; (( ${#_S_NAMES[@]} == 0 )) || printf '%s\n' "${_S_NAMES[@]}"; }
+
+cli_dispatch "$@"

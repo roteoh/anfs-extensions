@@ -27,3 +27,4 @@ depend on anfs's, never the other way.
 | [gam](packages/gam/README.md) | GAM7, for Google Workspace administration |
 | [gcloud](packages/gcloud/README.md) | The Google Cloud CLI, pinned: the login OpenTofu's google provider uses |
 | [gwscli](packages/gwscli/README.md) | Google's Workspace CLI, pinned, and gwscli-as: it as any of your Google accounts, a token minted per call |
+| [sim](packages/sim/README.md) | The sign-in manager: one sign-in flow for every CLI that signs in by URL (`sim login gcloud`) |

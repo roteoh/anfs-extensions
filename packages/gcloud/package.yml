@@ -10,3 +10,22 @@ meta:
   # nothing of a person's in it
   layer: common
   no_skill: "gcloud is Google's: its own --help and docs; the package adds only the install"
+  # its sign-ins, for `sim login gcloud` and `sim login gcloud-adc` (roteoh/sim: one flow for
+  # every CLI that signs in by URL). Both loopback: gcloud opens its page through BROWSER (Python's
+  # webbrowser), and on a Linux server without DISPLAY never tries, so headless asks for the code
+  # at the terminal instead (--no-launch-browser). The ADC check prints a token: sim never shows it
+  signin:
+    gcloud:
+      title: Google Cloud CLI, as you
+      run: [gcloud, auth, login]
+      flow: loopback
+      hosts: [accounts.google.com]
+      account: [gcloud, auth, list, --filter=status:ACTIVE, "--format=value(account)"]
+      headless: {run: [gcloud, auth, login, --no-launch-browser], flow: paste}
+    gcloud-adc:
+      title: Application Default Credentials (OpenTofu's google provider)
+      run: [gcloud, auth, application-default, login]
+      flow: loopback
+      hosts: [accounts.google.com]
+      check: [gcloud, auth, application-default, print-access-token]
+      headless: {run: [gcloud, auth, application-default, login, --no-launch-browser], flow: paste}
